@@ -7,6 +7,7 @@
 
 import Foundation
 import Observation
+import AppKit
 
 struct SubscriptionMessage: Codable {
     let id: Int
@@ -42,11 +43,56 @@ class WebSocketManager {
     private var webSocketTask: URLSessionWebSocketTask?
     private var reconnectTimer: Timer?
     private var isConnecting: Bool = false
+    private var sleepObserver: NSObjectProtocol?
+    private var wakeObserver: NSObjectProtocol?
 
     var symbol: String = "XRP_USD"
     let wsURL: String = "wss://stream.crypto.com/v2/market"
 
     init() {
+        observeSleepWake()
+        connect()
+    }
+    
+    deinit {
+        if let sleepObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(sleepObserver)
+        }
+        if let wakeObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(wakeObserver)
+        }
+    }
+
+    private func observeSleepWake() {
+        let nc = NSWorkspace.shared.notificationCenter
+
+        sleepObserver = nc.addObserver(
+            forName: NSWorkspace.willSleepNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.handleSleep()
+        }
+
+        wakeObserver = nc.addObserver(
+            forName: NSWorkspace.didWakeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.handleWake()
+        }
+    }
+
+    private func handleSleep() {
+        reconnectTimer?.invalidate()
+        reconnectTimer = nil
+
+        webSocketTask?.cancel(with: .goingAway, reason: nil)
+        webSocketTask = nil
+        isConnecting = false
+    }
+
+    private func handleWake() {
         connect()
     }
 
