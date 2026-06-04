@@ -8,6 +8,7 @@
 import Foundation
 import Observation
 import AppKit
+import Network
 
 struct SubscriptionMessage: Codable {
     let id: Int
@@ -45,16 +46,21 @@ class WebSocketManager {
     private var isConnecting: Bool = false
     private var sleepObserver: NSObjectProtocol?
     private var wakeObserver: NSObjectProtocol?
+    private let pathMonitor = NWPathMonitor()
+    private let pathMonitorQueue = DispatchQueue(label: "WebSocketManager.NetworkMonitor")
+    private var isNetworkAvailable = false
+    private var lastNetworkFingerprint: String?
 
     var symbol: String = "XRP_USD"
     let wsURL: String = "wss://stream.crypto.com/v2/market"
 
     init() {
         observeSleepWake()
-        connect()
+        observeNetwork()
     }
     
     deinit {
+        pathMonitor.cancel()
         if let sleepObserver {
             NSWorkspace.shared.notificationCenter.removeObserver(sleepObserver)
         }
@@ -94,6 +100,57 @@ class WebSocketManager {
 
     private func handleWake() {
         connect()
+    }
+
+    private func observeNetwork() {
+        pathMonitor.pathUpdateHandler = { [weak self] path in
+            DispatchQueue.main.async {
+                self?.handleNetworkPathUpdate(path)
+            }
+        }
+        pathMonitor.start(queue: pathMonitorQueue)
+    }
+
+    private func handleNetworkPathUpdate(_ path: NWPath) {
+        guard path.status == .satisfied else {
+            if isNetworkAvailable {
+                handleNetworkLoss()
+            }
+            isNetworkAvailable = false
+            lastNetworkFingerprint = nil
+            return
+        }
+
+        let fingerprint = networkFingerprint(path)
+        let wasAvailable = isNetworkAvailable
+        let networkChanged = wasAvailable && lastNetworkFingerprint != fingerprint
+
+        isNetworkAvailable = true
+        lastNetworkFingerprint = fingerprint
+
+        if !wasAvailable || networkChanged {
+            connect()
+        }
+    }
+
+    private func networkFingerprint(_ path: NWPath) -> String {
+        path.availableInterfaces
+            .map { "\($0.type)-\($0.name)" }
+            .sorted()
+            .joined(separator: ",")
+    }
+
+    private func handleNetworkLoss() {
+        reconnectTimer?.invalidate()
+        reconnectTimer = nil
+
+        webSocketTask?.cancel(with: .goingAway, reason: nil)
+        webSocketTask = nil
+        isConnecting = false
+
+        DispatchQueue.main.async {
+            self.statusTitle = "Offline"
+        }
     }
 
     func connect() {
