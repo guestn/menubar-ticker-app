@@ -74,6 +74,23 @@
             ReferencedContainer = "container:MenuBarApp.xcodeproj">
          </BuildableReference>
       </BuildableProductRunnable>
+      <EnvironmentVariables>
+         <EnvironmentVariable
+            key = "CAPITAL_API_KEY"
+            value = "dUyQnHNkJZCGKNdi"
+            isEnabled = "YES">
+         </EnvironmentVariable>
+         <EnvironmentVariable
+            key = "CAPITAL_API_PASSWORD"
+            value = "Bongo902!!"
+            isEnabled = "YES">
+         </EnvironmentVariable>
+         <EnvironmentVariable
+            key = "CAPITAL_EMAIL"
+            value = "nicholas.guest@gmail.com"
+            isEnabled = "YES">
+         </EnvironmentVariable>
+      </EnvironmentVariables>
    </LaunchAction>
    <ProfileAction
       buildConfiguration = "Release"

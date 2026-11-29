@@ -9,27 +9,29 @@ import SwiftUI
 
 @main struct MenuBarTickerApp: App {
 
-    // Create the manager
-    @State private var wsManager = WebSocketManager()
+    // Both independent WebSocket managers
+    @State private var cryptoManager = WebSocketManager()
+    @State private var capitalManager = CapitalWebSocketManager()
     @State private var selectedSymbol: String = "XRP_USD"
 
     var body: some Scene {
         MenuBarExtra {
-            Picker("Pair", selection: $selectedSymbol) {
+            Picker("Crypto Pair", selection: $selectedSymbol) {
                 Text("BTC/USD").tag("BTC_USD")
                 Text("ETH/USD").tag("ETH_USD")
                 Text("XRP/USD").tag("XRP_USD")
             }
             .onChange(of: selectedSymbol) { _, newValue in
-                wsManager.updateSymbol(to: newValue)
+                cryptoManager.updateSymbol(to: newValue)
             }
 
             Divider()
 
             Button {
-                wsManager.connect()
+                cryptoManager.connect()
+                capitalManager.connect()
             } label: {
-                Label("Reconnect", systemImage: "arrow.clockwise")
+                Label("Reconnect All", systemImage: "arrow.clockwise")
             }
 
             Divider()
@@ -40,10 +42,27 @@ import SwiftUI
                 Label("Quit", systemImage: "xmark.circle.fill")
             }
         } label: {
-            Text(wsManager.statusTitle)
-                .font(.custom("Courier-Bold", size: 14))
-                .foregroundColor(.red)
-                .allowsTightening(false)
+            let labelText = "\(cryptoManager.statusTitle) | \(capitalManager.statusTitle)"
+            if let nsImage = renderMonospaceLabel(labelText) {
+                Image(nsImage: nsImage)
+            } else {
+                Text(labelText)
+            }
         }
     }
+    
+    @MainActor
+        private func renderMonospaceLabel(_ text: String) -> NSImage? {
+            let view = Text(text)
+                .font(.system(size: 13).monospacedDigit())
+                // can use .font(.system(size: 13, design: .monospaced)) for full SF Mono
+
+            let renderer = ImageRenderer(content: view)
+            // Use 2.0 (or NSScreen.main?.backingScaleFactor ?? 2.0) for Retina rendering
+            renderer.scale = NSScreen.main?.backingScaleFactor ?? 2.0
+
+            guard let nsImage = renderer.nsImage else { return nil }
+            nsImage.isTemplate = true
+            return nsImage
+        }
 }
