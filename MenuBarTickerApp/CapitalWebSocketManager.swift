@@ -5,34 +5,35 @@
 //  Created by Nicholas Guest on 28/11/26.
 //
 
-import Foundation
-import Observation
 import AppKit
+import Foundation
 import Network
+import Observation
 
 @Observable
 class CapitalWebSocketManager {
     var statusTitle: String = "SP: ..."
-    
+
     // Credentials & Endpoints
     private let email = ProcessInfo.processInfo.environment["CAPITAL_EMAIL"] ?? ""
     private let apiKey = ProcessInfo.processInfo.environment["CAPITAL_API_KEY"] ?? ""
     private let apiPassword = ProcessInfo.processInfo.environment["CAPITAL_API_PASSWORD"] ?? ""
-    
+
     private let restBase = "https://api-capital.backend-capital.com/api/v1"
     private let wsURL = URL(string: "wss://api-streaming-capital.backend-capital.com/connect")!
-    
+
     private var webSocketTask: URLSessionWebSocketTask?
     private var reconnectTimer: Timer?
     private var pingTimer: Timer?
     private var isConnecting: Bool = false
-    
+    private var lastAuthAttempt: Date = .distantPast
+    private var retryDelay: TimeInterval = 5.0
+
     private var cst: String?
     private var securityToken: String?
-    private let epic = "BTCUSD" // Swap to "US500" when needed
+    private let epic = "US500"  //"BTCUSD" // Swap to "US500" when needed
     private var dailyBaselinePrice: Double?
-    private var dailyOpen: Double?
-    
+
     private var sleepObserver: NSObjectProtocol?
     private var wakeObserver: NSObjectProtocol?
     private let pathMonitor = NWPathMonitor()
@@ -44,7 +45,7 @@ class CapitalWebSocketManager {
         observeSleepWake()
         observeNetwork()
     }
-    
+
     deinit {
         pathMonitor.cancel()
         if let sleepObserver {
@@ -102,7 +103,7 @@ class CapitalWebSocketManager {
             .map { "\($0.type)-\($0.name)" }
             .sorted()
             .joined(separator: ",")
-        
+
         let wasAvailable = isNetworkAvailable
         let networkChanged = wasAvailable && lastNetworkFingerprint != fingerprint
 
@@ -126,45 +127,90 @@ class CapitalWebSocketManager {
         isConnecting = false
     }
 
-    func connect() {
+    func connect(forceNewSession: Bool = false) {
+        // Prevent overlapping connection attempts
+        guard !isConnecting else { return }
+
+        // Enforce a minimum 5-second cooldown between REST login attempts
+        if forceNewSession || cst == nil || securityToken == nil {
+            let elapsed = Date().timeIntervalSince(lastAuthAttempt)
+            if elapsed < 5.0 {
+                scheduleReconnect(after: 5.0 - elapsed)
+                return
+            }
+        }
+
+        isConnecting = true
+
         DispatchQueue.main.async {
             self.statusTitle = "SP: ..."
         }
-
-        guard !isConnecting else { return }
-        isConnecting = true
 
         reconnectTimer?.invalidate()
         pingTimer?.invalidate()
         webSocketTask?.cancel(with: .goingAway, reason: nil)
         webSocketTask = nil
 
+        // 1. If we already have session tokens, reuse them instead of hitting POST /session
+        if !forceNewSession, cst != nil, securityToken != nil {
+            openWebSocket()
+            return
+        }
+
+        // 2. Otherwise, authenticate via REST (strictly rate-limited)
+        lastAuthAttempt = Date()
         Task {
-                    do {
-                        let tokens = try await fetchSessionTokens()
-                        self.cst = tokens.cst
-                        self.securityToken = tokens.securityToken
-                        self.dailyBaselinePrice = nil
+            do {
+                let tokens = try await fetchSessionTokens()
+                self.cst = tokens.cst
+                self.securityToken = tokens.securityToken
+                self.retryDelay = 5.0  // Reset backoff on success
 
-                        // Fetch initial price & daily change immediately before opening WS
-                        if let initial = try? await fetchInitialMarketSnapshot(cst: tokens.cst, securityToken: tokens.securityToken) {
-                            self.dailyBaselinePrice = initial.baseline
-                            await MainActor.run {
-                                self.statusTitle = initial.formattedTitle
-                            }
-                        }
-
-                        await MainActor.run {
-                            self.openWebSocket()
-                        }
-                    } catch {
-                        print("Capital Auth Error: \(error)")
-                        await MainActor.run {
-                            self.isConnecting = false
-                            self.handleDisconnection()
-                        }
+                // Fetch the baseline price BEFORE starting the WebSocket
+                if let snapshot = try? await fetchInitialMarketSnapshot(
+                    cst: tokens.cst, securityToken: tokens.securityToken)
+                {
+                    self.dailyBaselinePrice = snapshot.baseline
+                    await MainActor.run {
+                        self.statusTitle = snapshot.formattedTitle
                     }
                 }
+
+                if !forceNewSession, let cst, let securityToken {
+                    if dailyBaselinePrice == nil {
+                        Task {
+                            if let snapshot = try? await fetchInitialMarketSnapshot(
+                                cst: cst, securityToken: securityToken)
+                            {
+                                self.dailyBaselinePrice = snapshot.baseline
+                            }
+                            await MainActor.run {
+                                self.openWebSocket()
+                            }
+                        }
+                    } else {
+                        openWebSocket()
+                    }
+                    return
+                }
+            } catch let error as URLError where error.errorCode == 429 {
+                print("Capital 429 Rate Limited. Backing off for \(self.retryDelay)s...")
+                await MainActor.run {
+                    self.isConnecting = false
+                    self.statusTitle = "SP: Wait"
+                    self.scheduleReconnect(after: self.retryDelay)
+                    self.retryDelay = min(self.retryDelay * 2, 60.0)  // 5s -> 10s -> 20s -> 60s
+                }
+            } catch {
+                print("Capital Auth Error: \(error)")
+                await MainActor.run {
+                    self.isConnecting = false
+                    self.cst = nil
+                    self.securityToken = nil
+                    self.scheduleReconnect(after: 10.0)
+                }
+            }
+        }
     }
 
     private func fetchSessionTokens() async throws -> (cst: String, securityToken: String) {
@@ -182,10 +228,10 @@ class CapitalWebSocketManager {
         let body: [String: Any] = [
             "identifier": email,
             "password": apiPassword,
-            "encryptedPassword": false
+            "encryptedPassword": false,
         ]
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
-        
+
         let (data, response) = try await URLSession.shared.data(for: request)
         guard let httpResponse = response as? HTTPURLResponse else {
             throw URLError(.badServerResponse)
@@ -197,39 +243,43 @@ class CapitalWebSocketManager {
         }
 
         guard let cst = httpResponse.value(forHTTPHeaderField: "CST"),
-            let securityToken = httpResponse.value(forHTTPHeaderField: "X-SECURITY-TOKEN") else {
+            let securityToken = httpResponse.value(forHTTPHeaderField: "X-SECURITY-TOKEN")
+        else {
             throw URLError(.userAuthenticationRequired)
         }
 
         return (cst, securityToken)
     }
-    
-    private func fetchInitialMarketSnapshot(cst: String, securityToken: String) async throws -> (baseline: Double, formattedTitle: String)? {
-            guard let url = URL(string: "\(restBase)/markets/\(epic)") else { return nil }
 
-            var request = URLRequest(url: url)
-            request.httpMethod = "GET"
-            request.setValue(cst, forHTTPHeaderField: "CST")
-            request.setValue(securityToken, forHTTPHeaderField: "X-SECURITY-TOKEN")
+    private func fetchInitialMarketSnapshot(cst: String, securityToken: String) async throws -> (
+        baseline: Double, formattedTitle: String
+    )? {
+        guard let url = URL(string: "\(restBase)/markets/\(epic)") else { return nil }
 
-            let (data, response) = try await URLSession.shared.data(for: request)
-            guard let httpResponse = response as? HTTPURLResponse,
-                  (200...299).contains(httpResponse.statusCode),
-                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let snapshot = json["snapshot"] as? [String: Any],
-                  let bid = snapshot["bid"] as? Double,
-                  let ofr = snapshot["offer"] as? Double,
-                  let netChange = snapshot["netChange"] as? Double else {
-                return nil
-            }
+        var request = URLRequest(url: url)
+        request.httpMethod = "GET"
+        request.setValue(cst, forHTTPHeaderField: "CST")
+        request.setValue(securityToken, forHTTPHeaderField: "X-SECURITY-TOKEN")
 
-            let mid = (bid + ofr) / 2.0
-            let baseline = bid - netChange
-            let sign = netChange >= 0 ? "+" : ""
-            let formatted = String(format: "SP: %.1f (%@%.1f)", mid, sign, netChange)
-
-            return (baseline, formatted)
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard let httpResponse = response as? HTTPURLResponse,
+            (200...299).contains(httpResponse.statusCode),
+            let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+            let snapshot = json["snapshot"] as? [String: Any],
+            let bid = snapshot["bid"] as? Double,
+            let ofr = snapshot["offer"] as? Double,
+            let netChange = snapshot["netChange"] as? Double
+        else {
+            return nil
         }
+
+        let mid = (bid + ofr) / 2.0
+        let baseline = bid - netChange
+        let sign = netChange >= 0 ? "+" : ""
+        let formatted = String(format: "SP: %.0f (%@%.0f)", mid, sign, netChange)
+
+        return (baseline, formatted)
+    }
 
     private func openWebSocket() {
         webSocketTask = URLSession.shared.webSocketTask(with: wsURL)
@@ -245,28 +295,30 @@ class CapitalWebSocketManager {
     }
 
     private func sendSubscription() {
-            guard let cst, let securityToken else { return }
-            print("send subscription")
-            let payload: [String: Any] = [
-                "destination": "marketData.subscribe",
-                "correlationId": "1",
-                "cst": cst,
-                "securityToken": securityToken,
-                "payload": [
-                    "epics": [epic]
-                ]
-            ]
-            sendJSON(payload)
-        }
+        guard let cst, let securityToken else { return }
+        print("send subscription")
+        let payload: [String: Any] = [
+            "destination": "marketData.subscribe",
+            "correlationId": "1",
+            "cst": cst,
+            "securityToken": securityToken,
+            "payload": [
+                "epics": [epic]
+            ],
+        ]
+        sendJSON(payload)
+    }
 
     private func startKeepAlivePing() {
         pingTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
-            guard let self, let cst = self.cst, let securityToken = self.securityToken else { return }
+            guard let self, let cst = self.cst, let securityToken = self.securityToken else {
+                return
+            }
             let pingPayload: [String: Any] = [
                 "destination": "ping",
                 "correlationId": "ping_1",
                 "cst": cst,
-                "securityToken": securityToken
+                "securityToken": securityToken,
             ]
             self.sendJSON(pingPayload)
         }
@@ -274,7 +326,8 @@ class CapitalWebSocketManager {
 
     private func sendJSON(_ dict: [String: Any]) {
         guard let data = try? JSONSerialization.data(withJSONObject: dict),
-              let jsonString = String(data: data, encoding: .utf8) else { return }
+            let jsonString = String(data: data, encoding: .utf8)
+        else { return }
 
         webSocketTask?.send(.string(jsonString)) { error in
             if let error {
@@ -289,7 +342,8 @@ class CapitalWebSocketManager {
             switch result {
             case .success(let message):
                 if case .string(let text) = message,
-                   let formatted = self?.parsePrice(from: text) {
+                    let formatted = self?.parsePrice(from: text)
+                {
                     DispatchQueue.main.async {
                         self?.statusTitle = formatted
                     }
@@ -311,30 +365,42 @@ class CapitalWebSocketManager {
             self.reconnectTimer?.invalidate()
 
             // Wait 3 seconds before re-authenticating to respect REST rate limits
-            self.reconnectTimer = Timer.scheduledTimer(withTimeInterval: 3.0, repeats: false) { [weak self] _ in
+            self.reconnectTimer = Timer.scheduledTimer(withTimeInterval: 3.0, repeats: false) {
+                [weak self] _ in
                 self?.connect()
             }
         }
     }
 
-    private func parsePrice(from jsonString: String) -> String? {
-            guard let data = jsonString.data(using: .utf8),
-                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let destination = json["destination"] as? String,
-                  destination == "quote",
-                  let payload = json["payload"] as? [String: Any],
-                  let bid = payload["bid"] as? Double,
-                  let ofr = payload["ofr"] as? Double else {
-                return nil
+    private func scheduleReconnect(after seconds: TimeInterval) {
+        DispatchQueue.main.async {
+            self.reconnectTimer?.invalidate()
+            self.reconnectTimer = Timer.scheduledTimer(withTimeInterval: seconds, repeats: false) {
+                [weak self] _ in
+                self?.connect(forceNewSession: false)
             }
-
-            let mid = (bid + ofr) / 2.0
-            if let baseline = dailyBaselinePrice {
-                let rawChange = bid - baseline
-                let sign = rawChange >= 0 ? "+" : ""
-                return String(format: "SP: %.0f (%@%.0f)", mid, sign, rawChange)
-            }
-
-            return String(format: "SP: %.0f", mid)
         }
+    }
+
+    private func parsePrice(from jsonString: String) -> String? {
+        guard let data = jsonString.data(using: .utf8),
+            let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+            let destination = json["destination"] as? String,
+            destination == "quote",
+            let payload = json["payload"] as? [String: Any],
+            let bid = payload["bid"] as? Double,
+            let ofr = payload["ofr"] as? Double
+        else {
+            return nil
+        }
+
+        let mid = (bid + ofr) / 2.0
+        if let baseline = dailyBaselinePrice {
+            let rawChange = bid - baseline
+            let sign = rawChange >= 0 ? "+" : ""
+            return String(format: "SP: %.0f (%@%.0f)", mid, sign, rawChange)
+        }
+
+        return String(format: "SP: %.0f", mid)
+    }
 }
