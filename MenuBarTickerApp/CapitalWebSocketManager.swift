@@ -73,7 +73,7 @@ class CapitalWebSocketManager {
             object: nil,
             queue: .main
         ) { [weak self] _ in
-            self?.connect()
+            self?.connect(forceNewSession: true)
         }
     }
 

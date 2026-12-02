@@ -29,9 +29,15 @@ import SwiftUI
 
             Button {
                 cryptoManager.connect()
-                capitalManager.connect()
+                capitalManager.connect(forceNewSession: true)
             } label: {
                 Label("Reconnect All", systemImage: "arrow.clockwise")
+            }
+
+            Button {
+                relaunchApp()
+            } label: {
+                Label("Relaunch", systemImage: "arrow.triangle.2.circlepath")
             }
 
             Divider()
@@ -52,17 +58,31 @@ import SwiftUI
     }
     
     @MainActor
-        private func renderMonospaceLabel(_ text: String) -> NSImage? {
-            let view = Text(text)
-                .font(.system(size: 13).monospacedDigit())
-                // can use .font(.system(size: 13, design: .monospaced)) for full SF Mono
+    private func renderMonospaceLabel(_ text: String) -> NSImage? {
+        let view = Text(text)
+            .font(.system(size: 13).monospacedDigit())
 
-            let renderer = ImageRenderer(content: view)
-            // Use 2.0 (or NSScreen.main?.backingScaleFactor ?? 2.0) for Retina rendering
-            renderer.scale = NSScreen.main?.backingScaleFactor ?? 2.0
+        let renderer = ImageRenderer(content: view)
+        renderer.scale = NSScreen.main?.backingScaleFactor ?? 2.0
 
-            guard let nsImage = renderer.nsImage else { return nil }
-            nsImage.isTemplate = true
-            return nsImage
+        guard let nsImage = renderer.nsImage else { return nil }
+        nsImage.isTemplate = true
+        return nsImage
+    }
+
+    private func relaunchApp() {
+        let bundleURL = Bundle.main.bundleURL
+        let config = NSWorkspace.OpenConfiguration()
+        config.createsNewApplicationInstance = true
+
+        NSWorkspace.shared.openApplication(at: bundleURL, configuration: config) { _, error in
+            if let error {
+                print("Relaunch failed: \(error.localizedDescription)")
+                return
+            }
+            DispatchQueue.main.async {
+                NSApplication.shared.terminate(nil)
+            }
         }
+    }
 }
