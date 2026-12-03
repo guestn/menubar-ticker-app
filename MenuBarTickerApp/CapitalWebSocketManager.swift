@@ -15,9 +15,11 @@ class CapitalWebSocketManager {
     var statusTitle: String = "SP: ..."
 
     // Credentials & Endpoints
-    private let email = ProcessInfo.processInfo.environment["CAPITAL_EMAIL"] ?? ""
-    private let apiKey = ProcessInfo.processInfo.environment["CAPITAL_API_KEY"] ?? ""
-    private let apiPassword = ProcessInfo.processInfo.environment["CAPITAL_API_PASSWORD"] ?? ""
+    private let email = ProcessInfo.processInfo.environment["CAPITAL_EMAIL"] ?? Secrets.capitalEmail
+    private let apiKey =
+        ProcessInfo.processInfo.environment["CAPITAL_API_KEY"] ?? Secrets.capitalApiKey
+    private let apiPassword =
+        ProcessInfo.processInfo.environment["CAPITAL_API_PASSWORD"] ?? Secrets.capitalApiPassword
 
     private let restBase = "https://api-capital.backend-capital.com/api/v1"
     private let wsURL = URL(string: "wss://api-streaming-capital.backend-capital.com/connect")!

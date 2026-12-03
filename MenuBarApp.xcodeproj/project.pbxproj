@@ -7,6 +7,8 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		986A138A30C17F8400A0EBAE /* .gitignore in Resources */ = {isa = PBXBuildFile; fileRef = 986A138930C17F8400A0EBAE /* .gitignore */; };
+		986A138B30C17F8400A0EBAE /* .gitignore in Resources */ = {isa = PBXBuildFile; fileRef = 986A138930C17F8400A0EBAE /* .gitignore */; };
 		988ABAC02F62FDE800724DA1 /* README.md in Resources */ = {isa = PBXBuildFile; fileRef = 988ABABF2F62FDE800724DA1 /* README.md */; };
 /* End PBXBuildFile section */
 
@@ -28,6 +30,7 @@
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXFileReference section */
+		986A138930C17F8400A0EBAE /* .gitignore */ = {isa = PBXFileReference; lastKnownFileType = text; path = .gitignore; sourceTree = "<group>"; };
 		988ABA822F61BAFD00724DA1 /* MenuBarApp.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = MenuBarApp.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		988ABA8F2F61BAFD00724DA1 /* MenuBarAppTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = MenuBarAppTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		988ABA992F61BAFE00724DA1 /* MenuBarAppUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = MenuBarAppUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -85,6 +88,7 @@
 				988ABA922F61BAFE00724DA1 /* MenuBarAppTests */,
 				988ABA9C2F61BAFE00724DA1 /* MenuBarAppUITests */,
 				988ABA832F61BAFD00724DA1 /* Products */,
+				986A138930C17F8400A0EBAE /* .gitignore */,
 			);
 			sourceTree = "<group>";
 		};
@@ -218,6 +222,7 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				986A138A30C17F8400A0EBAE /* .gitignore in Resources */,
 				988ABAC02F62FDE800724DA1 /* README.md in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -233,6 +238,7 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				986A138B30C17F8400A0EBAE /* .gitignore in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
