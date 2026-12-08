@@ -270,12 +270,13 @@ class CapitalWebSocketManager {
             let snapshot = json["snapshot"] as? [String: Any],
             let bid = snapshot["bid"] as? Double,
             let ofr = snapshot["offer"] as? Double,
-            let netChange = snapshot["netChange"] as? Double
+            let percentageChange = snapshot["percentageChange"] as? Double
         else {
             return nil
         }
 
         let mid = (bid + ofr) / 2.0
+        let netChange = mid * (percentageChange / 100.0)
         let baseline = bid - netChange
         let sign = netChange >= 0 ? "+" : ""
         let formatted = String(format: "SP: %.0f (%@%.0f)", mid, sign, netChange)
