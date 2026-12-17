@@ -13,6 +13,7 @@ import SwiftUI
     @State private var cryptoManager = WebSocketManager()
     @State private var capitalManager = CapitalWebSocketManager()
     @State private var selectedSymbol: String = "XRP_USD"
+    @State private var selectedIndex: String = "US500"
 
     var body: some Scene {
         MenuBarExtra {
@@ -23,6 +24,13 @@ import SwiftUI
             }
             .onChange(of: selectedSymbol) { _, newValue in
                 cryptoManager.updateSymbol(to: newValue)
+            }
+
+            Picker("US Index", selection: $selectedIndex) {
+                Text("S&P 500").tag("US500")
+                Text("Nasdaq 100").tag("US100")
+            }.onChange(of: selectedIndex) { _, newValue in
+                //capitalManager.updateEpic(to: newValue)
             }
 
             Divider()
@@ -56,7 +64,7 @@ import SwiftUI
             }
         }
     }
-    
+
     @MainActor
     private func renderMonospaceLabel(_ text: String) -> NSImage? {
         let view = Text(text)

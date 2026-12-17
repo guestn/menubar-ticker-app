@@ -33,7 +33,10 @@ class CapitalWebSocketManager {
 
     private var cst: String?
     private var securityToken: String?
-    private let epic = "US500"  //"BTCUSD" // Swap to "US500" when needed
+    private var epic: String = "US500"
+    private var displayPrefix: String {
+        epic == "US100" ? "NQ" : "SP"
+    }
     private var dailyBaselinePrice: Double?
 
     private var sleepObserver: NSObjectProtocol?
