@@ -61,7 +61,65 @@ class CapitalWebSocketManager {
         }
     }
 
-    // MARK: - Sleep / Wake & Network Lifecycle (Matches your WebSocketManager)
+    func updateEpic(to newEpic: String) {
+        guard epic != newEpic else { return }
+        let oldEpic = epic
+
+        // 1. Switch epic, clear old baseline, and show "Recon" immediately
+        epic = newEpic
+        dailyBaselinePrice = nil
+        statusTitle = "\(displayPrefix): Recon"
+
+        // 2. If the WebSocket is already open and we have tokens, swap subscriptions in-place
+        if let webSocketTask,
+           webSocketTask.state == .running,
+           let cst,
+           let securityToken {
+            
+            // Unsubscribe from old epic
+            let unsubPayload: [String: Any] = [
+                "destination": "marketData.unsubscribe",
+                "correlationId": "unsub_\(oldEpic)",
+                "cst": cst,
+                "securityToken": securityToken,
+                "payload": [
+                    "epics": [oldEpic]
+                ],
+            ]
+            sendJSON(unsubPayload)
+
+            // Subscribe to new epic immediately on the same open socket
+            let subPayload: [String: Any] = [
+                "destination": "marketData.subscribe",
+                "correlationId": "sub_\(newEpic)",
+                "cst": cst,
+                "securityToken": securityToken,
+                "payload": [
+                    "epics": [newEpic]
+                ],
+            ]
+            sendJSON(subPayload)
+
+            // Fetch the new daily baseline snapshot so the bracketed point change appears
+            Task {
+                if let snapshot = try? await fetchInitialMarketSnapshot(
+                    cst: cst, securityToken: securityToken, targetEpic: newEpic),
+                   self.epic == newEpic {
+                    self.dailyBaselinePrice = snapshot.baseline
+                    await MainActor.run {
+                        self.statusTitle = snapshot.formattedTitle
+                    }
+                }
+            }
+        } else {
+            // Fallback: socket wasn't running yet, so do a normal connect
+            disconnect()
+            connect(forceNewSession: false)
+        }
+    }
+
+
+    // MARK: - Sleep / Wake & Network Lifecycle
     private func observeSleepWake() {
         let nc = NSWorkspace.shared.notificationCenter
 
@@ -96,7 +154,7 @@ class CapitalWebSocketManager {
             if isNetworkAvailable {
                 disconnect()
                 DispatchQueue.main.async {
-                    self.statusTitle = "SP: Off"
+                    self.statusTitle = "\(self.displayPrefix): Off"
                 }
             }
             isNetworkAvailable = false
@@ -116,7 +174,7 @@ class CapitalWebSocketManager {
         lastNetworkFingerprint = fingerprint
 
         if !wasAvailable || networkChanged {
-            connect()
+            connect(forceNewSession: false)
         }
     }
 
@@ -148,7 +206,7 @@ class CapitalWebSocketManager {
         isConnecting = true
 
         DispatchQueue.main.async {
-            self.statusTitle = "SP: ..."
+            self.statusTitle = "\(self.displayPrefix): Recon"
         }
 
         reconnectTimer?.invalidate()
@@ -157,13 +215,29 @@ class CapitalWebSocketManager {
         webSocketTask = nil
 
         // 1. If we already have session tokens, reuse them instead of hitting POST /session
-        if !forceNewSession, cst != nil, securityToken != nil {
-            openWebSocket()
+        if !forceNewSession, let cst, let securityToken {
+            let targetEpic = self.epic
+            Task {
+                if self.dailyBaselinePrice == nil {
+                    if let snapshot = try? await self.fetchInitialMarketSnapshot(
+                        cst: cst, securityToken: securityToken, targetEpic: targetEpic)
+                    {
+                        self.dailyBaselinePrice = snapshot.baseline
+                        await MainActor.run {
+                            self.statusTitle = snapshot.formattedTitle
+                        }
+                    }
+                }
+                await MainActor.run {
+                    self.openWebSocket()
+                }
+            }
             return
         }
 
         // 2. Otherwise, authenticate via REST (strictly rate-limited)
         lastAuthAttempt = Date()
+        let targetEpic = self.epic
         Task {
             do {
                 let tokens = try await fetchSessionTokens()
@@ -173,7 +247,7 @@ class CapitalWebSocketManager {
 
                 // Fetch the baseline price BEFORE starting the WebSocket
                 if let snapshot = try? await fetchInitialMarketSnapshot(
-                    cst: tokens.cst, securityToken: tokens.securityToken)
+                    cst: tokens.cst, securityToken: tokens.securityToken, targetEpic: targetEpic)
                 {
                     self.dailyBaselinePrice = snapshot.baseline
                     await MainActor.run {
@@ -181,30 +255,16 @@ class CapitalWebSocketManager {
                     }
                 }
 
-                if !forceNewSession, let cst, let securityToken {
-                    if dailyBaselinePrice == nil {
-                        Task {
-                            if let snapshot = try? await fetchInitialMarketSnapshot(
-                                cst: cst, securityToken: securityToken)
-                            {
-                                self.dailyBaselinePrice = snapshot.baseline
-                            }
-                            await MainActor.run {
-                                self.openWebSocket()
-                            }
-                        }
-                    } else {
-                        openWebSocket()
-                    }
-                    return
+                await MainActor.run {
+                    self.openWebSocket()
                 }
             } catch let error as URLError where error.errorCode == 429 {
                 print("Capital 429 Rate Limited. Backing off for \(self.retryDelay)s...")
                 await MainActor.run {
                     self.isConnecting = false
-                    self.statusTitle = "SP: Wait"
+                    self.statusTitle = "\(self.displayPrefix): Wait"
                     self.scheduleReconnect(after: self.retryDelay)
-                    self.retryDelay = min(self.retryDelay * 2, 60.0)  // 5s -> 10s -> 20s -> 60s
+                    self.retryDelay = min(self.retryDelay * 2, 60.0)
                 }
             } catch {
                 print("Capital Auth Error: \(error)")
@@ -241,6 +301,9 @@ class CapitalWebSocketManager {
         guard let httpResponse = response as? HTTPURLResponse else {
             throw URLError(.badServerResponse)
         }
+        if httpResponse.statusCode == 429 {
+            throw URLError(.init(rawValue: 429))
+        }
         if !(200...299).contains(httpResponse.statusCode) {
             let errorBody = String(data: data, encoding: .utf8) ?? "No body"
             print("Capital HTTP \(httpResponse.statusCode): \(errorBody)")
@@ -256,10 +319,12 @@ class CapitalWebSocketManager {
         return (cst, securityToken)
     }
 
-    private func fetchInitialMarketSnapshot(cst: String, securityToken: String) async throws -> (
-        baseline: Double, formattedTitle: String
-    )? {
-        guard let url = URL(string: "\(restBase)/markets/\(epic)") else { return nil }
+    private func fetchInitialMarketSnapshot(
+        cst: String,
+        securityToken: String,
+        targetEpic: String
+    ) async throws -> (baseline: Double, formattedTitle: String)? {
+        guard let url = URL(string: "\(restBase)/markets/\(targetEpic)") else { return nil }
 
         var request = URLRequest(url: url)
         request.httpMethod = "GET"
@@ -271,9 +336,9 @@ class CapitalWebSocketManager {
             (200...299).contains(httpResponse.statusCode),
             let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
             let snapshot = json["snapshot"] as? [String: Any],
-            let bid = snapshot["bid"] as? Double,
-            let ofr = snapshot["offer"] as? Double,
-            let percentageChange = snapshot["percentageChange"] as? Double
+            let bid = (snapshot["bid"] as? NSNumber)?.doubleValue,
+            let ofr = (snapshot["offer"] as? NSNumber)?.doubleValue,
+            let percentageChange = (snapshot["percentageChange"] as? NSNumber)?.doubleValue
         else {
             return nil
         }
@@ -282,27 +347,29 @@ class CapitalWebSocketManager {
         let netChange = mid * (percentageChange / 100.0)
         let baseline = bid - netChange
         let sign = netChange >= 0 ? "+" : ""
-        let formatted = String(format: "SP: %.0f (%@%.0f)", mid, sign, netChange)
+        let prefix = targetEpic == "US100" ? "NQ" : "SP"
+        let formatted = String(format: "%@: %.0f (%@%.0f)", prefix, mid, sign, netChange)
 
         return (baseline, formatted)
     }
 
     private func openWebSocket() {
-        webSocketTask = URLSession.shared.webSocketTask(with: wsURL)
-        webSocketTask?.resume()
+            let task = URLSession.shared.webSocketTask(with: wsURL)
+            self.webSocketTask = task
+            task.resume()
 
-        sendSubscription()
-        startKeepAlivePing()
-        receiveMessage()
+            sendSubscription()
+            startKeepAlivePing()
+            receiveMessage(on: task)
 
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
-            self.isConnecting = false
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+                self.isConnecting = false
+            }
         }
-    }
 
     private func sendSubscription() {
         guard let cst, let securityToken else { return }
-        print("send subscription")
+        print("send subscription for \(epic)")
         let payload: [String: Any] = [
             "destination": "marketData.subscribe",
             "correlationId": "1",
@@ -343,38 +410,35 @@ class CapitalWebSocketManager {
     }
 
     // MARK: - Message Handling & Reconnect
-    private func receiveMessage() {
-        webSocketTask?.receive { [weak self] result in
+    private func receiveMessage(on task: URLSessionWebSocketTask) {
+        task.receive { [weak self] result in
+            guard let self, self.webSocketTask === task else { return }
+
             switch result {
             case .success(let message):
                 if case .string(let text) = message,
-                    let formatted = self?.parsePrice(from: text)
-                {
+                   let formatted = self.parsePrice(from: text) {
                     DispatchQueue.main.async {
-                        self?.statusTitle = formatted
+                        self.statusTitle = formatted
                     }
                 }
-                self?.receiveMessage()
+                self.receiveMessage(on: task)
 
             case .failure(let error):
+                if (error as? URLError)?.code == .cancelled { return }
                 print("Capital WebSocket Disconnected: \(error)")
-                self?.handleDisconnection()
+                self.handleDisconnection()
             }
         }
     }
-
+    
     private func handleDisconnection() {
         DispatchQueue.main.async {
-            self.statusTitle = "SP: Recon"
+            self.statusTitle = "\(self.displayPrefix): Recon"
             self.pingTimer?.invalidate()
             self.pingTimer = nil
-            self.reconnectTimer?.invalidate()
-
-            // Wait 3 seconds before re-authenticating to respect REST rate limits
-            self.reconnectTimer = Timer.scheduledTimer(withTimeInterval: 3.0, repeats: false) {
-                [weak self] _ in
-                self?.connect()
-            }
+            self.isConnecting = false
+            self.scheduleReconnect(after: 5.0)
         }
     }
 
@@ -389,13 +453,26 @@ class CapitalWebSocketManager {
     }
 
     private func parsePrice(from jsonString: String) -> String? {
+        if jsonString.contains("error.invalid.session.token")
+            || jsonString.contains("error.null.client.token")
+        {
+            DispatchQueue.main.async {
+                self.cst = nil
+                self.securityToken = nil
+                self.connect(forceNewSession: true)
+            }
+            return nil
+        }
+
         guard let data = jsonString.data(using: .utf8),
             let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
             let destination = json["destination"] as? String,
             destination == "quote",
             let payload = json["payload"] as? [String: Any],
-            let bid = payload["bid"] as? Double,
-            let ofr = payload["ofr"] as? Double
+            let incomingEpic = payload["epic"] as? String,
+            incomingEpic == epic,
+            let bid = (payload["bid"] as? NSNumber)?.doubleValue,
+            let ofr = (payload["ofr"] as? NSNumber)?.doubleValue
         else {
             return nil
         }
@@ -404,9 +481,9 @@ class CapitalWebSocketManager {
         if let baseline = dailyBaselinePrice {
             let rawChange = bid - baseline
             let sign = rawChange >= 0 ? "+" : ""
-            return String(format: "SP: %.0f (%@%.0f)", mid, sign, rawChange)
+            return String(format: "%@: %.0f (%@%.0f)", displayPrefix, mid, sign, rawChange)
         }
 
-        return String(format: "SP: %.0f", mid)
+        return String(format: "%@: %.0f", displayPrefix, mid)
     }
 }

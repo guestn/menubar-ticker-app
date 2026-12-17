@@ -9,7 +9,6 @@ import SwiftUI
 
 @main struct MenuBarTickerApp: App {
 
-    // Both independent WebSocket managers
     @State private var cryptoManager = WebSocketManager()
     @State private var capitalManager = CapitalWebSocketManager()
     @State private var selectedSymbol: String = "XRP_USD"
@@ -26,11 +25,15 @@ import SwiftUI
                 cryptoManager.updateSymbol(to: newValue)
             }
 
-            Picker("US Index", selection: $selectedIndex) {
+            Picker("US Index", selection: Binding(
+                get: { selectedIndex },
+                set: { newValue in
+                    selectedIndex = newValue
+                    capitalManager.updateEpic(to: newValue)
+                }
+            )) {
                 Text("S&P 500").tag("US500")
                 Text("Nasdaq 100").tag("US100")
-            }.onChange(of: selectedIndex) { _, newValue in
-                //capitalManager.updateEpic(to: newValue)
             }
 
             Divider()
@@ -56,26 +59,9 @@ import SwiftUI
                 Label("Quit", systemImage: "xmark.circle.fill")
             }
         } label: {
-            let labelText = "\(cryptoManager.statusTitle) | \(capitalManager.statusTitle)"
-            if let nsImage = renderMonospaceLabel(labelText) {
-                Image(nsImage: nsImage)
-            } else {
-                Text(labelText)
-            }
+            // Isolated child view prevents the open dropdown menu from rebuilding on every tick
+            MenuBarLabelView(cryptoManager: cryptoManager, capitalManager: capitalManager)
         }
-    }
-
-    @MainActor
-    private func renderMonospaceLabel(_ text: String) -> NSImage? {
-        let view = Text(text)
-            .font(.system(size: 13).monospacedDigit())
-
-        let renderer = ImageRenderer(content: view)
-        renderer.scale = NSScreen.main?.backingScaleFactor ?? 2.0
-
-        guard let nsImage = renderer.nsImage else { return nil }
-        nsImage.isTemplate = true
-        return nsImage
     }
 
     private func relaunchApp() {
@@ -92,5 +78,33 @@ import SwiftUI
                 NSApplication.shared.terminate(nil)
             }
         }
+    }
+}
+
+// MARK: - Isolated Menu Bar Label View
+private struct MenuBarLabelView: View {
+    let cryptoManager: WebSocketManager
+    let capitalManager: CapitalWebSocketManager
+
+    var body: some View {
+        let labelText = "\(cryptoManager.statusTitle) | \(capitalManager.statusTitle)"
+        if let nsImage = renderMonospaceLabel(labelText) {
+            Image(nsImage: nsImage)
+        } else {
+            Text(labelText)
+        }
+    }
+
+    @MainActor
+    private func renderMonospaceLabel(_ text: String) -> NSImage? {
+        let view = Text(text)
+            .font(.system(size: 13).monospacedDigit())
+
+        let renderer = ImageRenderer(content: view)
+        renderer.scale = NSScreen.main?.backingScaleFactor ?? 2.0
+
+        guard let nsImage = renderer.nsImage else { return nil }
+        nsImage.isTemplate = true
+        return nsImage
     }
 }
